@@ -28,6 +28,15 @@ export const meta = () => ([
 // Added 'linkedin' to the ViewMode type
 type ViewMode = 'dashboard' | 'ats' | 'details' | 'skills' | 'jobs' | 'career' | 'chat' | 'linkedin';
 
+export interface PreservedResumeContext {
+    id: string;
+    resumeText: string;
+    jobTitle: string;
+    companyName: string;
+    jobDescription: string;
+    resumePath: string;
+}
+
 const ResumeContent = () => {
     const { fs, kv } = usePuterStore();
     const { id } = useParams();
@@ -36,6 +45,14 @@ const ResumeContent = () => {
     const [imageUrl, setImageUrl] = useState('');
     const [resumeUrl, setResumeUrl] = useState('');
     const [resumePath, setResumePath] = useState('');
+    const [resumeContext, setResumeContext] = useState<PreservedResumeContext>({
+        id: '',
+        resumeText: '',
+        jobTitle: '',
+        companyName: '',
+        jobDescription: '',
+        resumePath: '',
+    });
     const [feedback, setFeedback] = useState<any | null>(null);
     const [view, setView] = useState<ViewMode>('dashboard');
 
@@ -47,7 +64,15 @@ const ResumeContent = () => {
             if(!resume) return;
             const data = JSON.parse(resume);
             setFeedback(data.feedback);
-            setResumePath(data.resumePath);
+            setResumePath(data.resumePath || '');
+            setResumeContext({
+                id: String(data.id || id),
+                resumeText: typeof data.resumeText === 'string' ? data.resumeText : '',
+                jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : '',
+                companyName: typeof data.companyName === 'string' ? data.companyName : '',
+                jobDescription: typeof data.jobDescription === 'string' ? data.jobDescription : '',
+                resumePath: typeof data.resumePath === 'string' ? data.resumePath : '',
+            });
 
             if (data.resumePath) {
                 const resumeBlob = await fs.read(data.resumePath);
@@ -185,22 +210,22 @@ const ResumeContent = () => {
                     )}
 
                     {/* Feature Views */}
-                    {view === 'ats' && <div className="animate-in slide-in-from-right"><ATS score={feedback.ATS?.score || 0} suggestions={feedback.ATS?.tips || []} /></div>}
-                    {view === 'details' && <div className="animate-in slide-in-from-right"><Details feedback={feedback} /></div>}
-                    {view === 'skills' && <div className="animate-in slide-in-from-right"><SkillGap feedback={feedback} /></div>}
-                    {view === 'jobs' && <div className="animate-in slide-in-from-right"><JobRecommendations feedback={feedback} /></div>}
-                    {view === 'career' && <div className="animate-in slide-in-from-right"><CareerPath feedback={feedback} /></div>}
+                    {view === 'ats' && <div className="animate-in slide-in-from-right"><ATS score={feedback.ATS?.score || 0} suggestions={feedback.ATS?.tips || []} resumeContext={resumeContext} /></div>}
+                    {view === 'details' && <div className="animate-in slide-in-from-right"><Details feedback={feedback} resumeContext={resumeContext} /></div>}
+                    {view === 'skills' && <div className="animate-in slide-in-from-right"><SkillGap feedback={feedback} resumeContext={resumeContext} /></div>}
+                    {view === 'jobs' && <div className="animate-in slide-in-from-right"><JobRecommendations feedback={feedback} resumeContext={resumeContext} /></div>}
+                    {view === 'career' && <div className="animate-in slide-in-from-right"><CareerPath feedback={feedback} resumeContext={resumeContext} /></div>}
                     
                     {/* NEW: LinkedIn View */}
                
                     {view === 'chat' && (
                         <div className="h-[calc(100vh-140px)] animate-in slide-in-from-right">
-                            <Chatbot feedback={feedback} resumePath={resumePath} onClose={backToDash} />
+                            <Chatbot feedback={feedback} resumePath={resumePath} resumeContext={resumeContext} onClose={backToDash} />
                         </div>
                     )}
                     {view === 'linkedin' && (
     <div className="animate-in slide-in-from-right">
-        <LinkedInOptimizer feedback={feedback} />
+        <LinkedInOptimizer feedback={feedback} resumeContext={resumeContext} />
     </div>
 )}
 

@@ -1,10 +1,12 @@
 // app/components/Chatbot.tsx
 import { useEffect, useRef, useState } from "react";
 import { usePuterStore } from "~/lib/puter";
+import type { PreservedResumeContext } from "~/routes/resume";
 
 interface ChatbotProps {
     feedback: any;
     resumePath?: string;
+    resumeContext?: PreservedResumeContext;
     onClose?: () => void;
 }
 
@@ -13,7 +15,7 @@ interface Message {
     content: string;
 }
 
-export function Chatbot({ feedback, resumePath, onClose }: ChatbotProps) {
+export function Chatbot({ feedback, resumePath, resumeContext, onClose }: ChatbotProps) {
     const { ai } = usePuterStore();
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState("");
@@ -21,24 +23,37 @@ export function Chatbot({ feedback, resumePath, onClose }: ChatbotProps) {
     const scrollRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
-        // We initialize the chat history cleanly
+        const extractedResume = resumeContext?.resumeText?.trim();
+        const targetRole = resumeContext?.jobTitle?.trim();
+        const targetCompany = resumeContext?.companyName?.trim();
+        const targetJD = resumeContext?.jobDescription?.trim();
+
         const initialSystemMessage: Message = {
             role: "system",
             content: `You are 'CareerNavigate AI', an expert career coach.
-            
-            CONTEXT:
-            User's Resume Data: ${JSON.stringify(feedback).slice(0, 3000)}...
-            
-            GOAL:
-            Answer questions about the resume, job prep, or career advice.
-            Be helpful and concise. Do NOT apologize for errors unless necessary.`
+
+TARGET ROLE: ${targetRole || "Not specified"}
+TARGET COMPANY: ${targetCompany || "Not specified"}
+${targetJD ? `TARGET JOB DESCRIPTION:\n${targetJD.slice(0, 2000)}\n` : ""}
+UPLOADED RESUME TEXT:
+${extractedResume ? extractedResume.slice(0, 8000) : "Not available in saved record (use analysis summary below)."}
+
+RESUME ANALYSIS SUMMARY:
+${JSON.stringify(feedback).slice(0, 3000)}
+
+STRICT GROUNDING RULES:
+- Base your answers strictly on the uploaded resume text, analysis summary, and job description above.
+- Never invent degrees, skills, projects, companies, job experience, certifications, achievements, or numerical metrics.
+- If requested information is missing from the resume, explicitly state that it is not mentioned in the resume.
+- Do not assume a fresher or student has prior work experience unless explicitly stated in the resume.
+- Clearly distinguish facts extracted from the resume from your AI-generated recommendations.`
         };
 
         setMessages([
             initialSystemMessage,
             { role: "assistant", content: "Hello! I've studied your resume. How can I help you improve it today?" }
         ]);
-    }, [feedback]);
+    }, [feedback, resumeContext]);
 
     useEffect(() => {
         if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;

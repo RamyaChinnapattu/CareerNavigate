@@ -14,39 +14,51 @@ const UploadContent = () => {
     const navigate = useNavigate();
     const [isProcessing, setIsProcessing] = useState(false);
     const [statusText, setStatusText] = useState('');
+    const [extractionError, setExtractionError] = useState<string | null>(null);
     const [file, setFile] = useState<File | null>(null);
 
     const handleFileSelect = (file: File | null) => {
-        setFile(file)
+        setFile(file);
+        if (extractionError) setExtractionError(null);
     }
 
     const handleAnalyze = async ({ companyName, jobTitle, jobDescription, file }: { companyName: string, jobTitle: string, jobDescription: string, file: File  }) => {
         setIsProcessing(true);
+        setExtractionError(null);
         setStatusText('Starting...');
 
         try {
-            // 1. Upload File
+            // 1. Extract and validate text BEFORE uploading/persisting or calling AI
+            setStatusText('Reading resume content...');
+            const resumeText = await extractTextFromPdf(file);
+            const meaningfulText = resumeText
+                .replace(/---\s*Page\s+\d+\s*---/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+            if (!meaningfulText || meaningfulText.length < 50) {
+                setIsProcessing(false);
+                setStatusText('');
+                setExtractionError(
+                    "We couldn't read enough text from this PDF. It may be a scanned or image-based PDF. Please upload a text-based PDF resume so we can analyze your actual content."
+                );
+                return;
+            }
+
+            // 2. Upload File
             setStatusText('Uploading the file...');
             const uploadedFile = await fs.upload([file]);
             if(!uploadedFile) throw new Error('Failed to upload file');
 
-            // 2. Convert to Image
+            // 3. Convert to Image
             setStatusText('Converting to image...');
             const imageFile = await convertPdfToImage(file);
             if(!imageFile.file) throw new Error('Failed to convert PDF to image');
 
-            // 3. Upload Image
+            // 4. Upload Image
             setStatusText('Uploading the image...');
             const uploadedImage = await fs.upload([imageFile.file]);
             if(!uploadedImage) throw new Error('Failed to upload image');
-
-            // 4. Extract Text for AI
-            setStatusText('Reading resume content...');
-            const resumeText = await extractTextFromPdf(file);
-            if (!resumeText || resumeText.length < 50) {
-                 console.warn("Could not extract text, or text is too short.");
-                 // We will continue, but the AI might complain if it's empty.
-            }
 
             setStatusText('Preparing data...');
             const uuid = generateUUID();
@@ -58,10 +70,9 @@ const UploadContent = () => {
                 companyName, 
                 jobTitle, 
                 jobDescription,
+                resumeText: resumeText.trim(),
                 feedback: null as any,
             };
-
-            await kv.set(`resume:${uuid}`, JSON.stringify(data));
 
             // 5. Analyze with AI
             setStatusText('Analyzing...');
@@ -101,7 +112,7 @@ const UploadContent = () => {
 
             data.feedback = JSON.parse(feedbackText);
 
-            // Save and Redirect
+            // Save complete record (including resumeText and feedback) and Redirect
             await kv.set(`resume:${uuid}`, JSON.stringify(data));
             setStatusText('Analysis complete, redirecting...');
             navigate(`/resume/${uuid}`);
@@ -110,9 +121,8 @@ const UploadContent = () => {
             console.error("Analysis failed:", error);
             const msg = error instanceof Error ? error.message : "Unknown error";
             setStatusText(`Error: ${msg}`);
-            // We keep isProcessing true if you want to freeze it, 
-            // OR set it to false to let the user try again:
-            setIsProcessing(false); 
+            setExtractionError(`Analysis failed: ${msg}`);
+            setIsProcessing(false);
         }
     }
 
@@ -156,6 +166,11 @@ const UploadContent = () => {
                         </div>
                     ) : (
                         <div className={`${UI_CARD} p-6 sm:p-8`}>
+                            {extractionError && (
+                                <div className="mb-5 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium" role="alert">
+                                    {extractionError}
+                                </div>
+                            )}
                             <form id="upload-form" onSubmit={handleSubmit} className="!gap-5">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
                                     <div className="w-full">

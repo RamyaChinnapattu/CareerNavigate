@@ -1,4 +1,5 @@
 import { cn } from "~/lib/utils";
+import type { PreservedResumeContext } from "~/routes/resume";
 import {
   Accordion,
   AccordionContent,
@@ -106,7 +107,12 @@ const CategoryContent = ({
   );
 };
 
-const Details = ({ feedback }: { feedback: Feedback }) => {
+const Details = ({
+  feedback,
+}: {
+  feedback: Feedback;
+  resumeContext?: PreservedResumeContext;
+}) => {
   return (
       <div className="flex flex-col gap-4 w-full">
         <Accordion>

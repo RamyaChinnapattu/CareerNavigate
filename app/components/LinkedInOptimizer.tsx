@@ -1,6 +1,7 @@
 // app/components/LinkedInOptimizer.tsx
 import { useState } from "react";
 import { usePuterStore } from "~/lib/puter";
+import type { PreservedResumeContext } from "~/routes/resume";
 
 interface LinkedInState {
   headline: string;
@@ -9,10 +10,17 @@ interface LinkedInState {
   searchQuery: string;
 }
 
-export function LinkedInOptimizer({ feedback }: { feedback: any }) {
+export function LinkedInOptimizer({
+  feedback,
+  resumeContext,
+}: {
+  feedback: any;
+  resumeContext?: PreservedResumeContext;
+}) {
+  const { ai } = usePuterStore();
   const [activeTab, setActiveTab] = useState<'profile' | 'network'>('profile');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [targetRole, setTargetRole] = useState("");
+  const [targetRole, setTargetRole] = useState(resumeContext?.companyName || "");
   
   const [content, setContent] = useState<LinkedInState>({
     headline: "",
@@ -21,32 +29,48 @@ export function LinkedInOptimizer({ feedback }: { feedback: any }) {
     searchQuery: ""
   });
 
-  // Extract skills from the existing analysis
-  const resumeContext = `
-    Identified Role: ${feedback?.job_title || 'Professional'}
-    Top Skills: ${feedback?.skill_gap?.found_skills?.slice(0, 5).join(', ') || 'General Skills'}
+  const resolvedJobTitle = resumeContext?.jobTitle?.trim() || feedback?.job_title || "";
+  const foundSkills = feedback?.skill_gap?.found_skills?.join(", ") || "";
+  const extractedResume = resumeContext?.resumeText?.trim() || "";
+
+  const resumeContextPrompt = `
+    Target Role: ${resolvedJobTitle || "Not specified"}
+    Verified Skills from Analysis: ${foundSkills || "Not specified"}
+    Uploaded Resume Text:
+    ${extractedResume ? extractedResume.slice(0, 6000) : "Not available (older saved record — rely strictly on verified skills above and do not invent experience, degrees, or projects)."}
   `;
 
   const generateProfile = async () => {
-    if (!window.puter) return;
     setIsGenerating(true);
     try {
       const prompt = `
-        Act as a LinkedIn Top Voice. Based on this resume data: ${resumeContext}
+        Act as a LinkedIn career advisor. Based ONLY on the candidate's actual resume information below:
+        ${resumeContextPrompt}
         
-        1. Write a viral, keyword-rich Headline (max 220 chars).
-        2. Write a "About" section (max 150 words) that tells a story, not just a list.
+        1. Write a clear, keyword-rich Headline (max 220 chars) grounded strictly in the candidate's real skills, education/projects, or role.
+        2. Write an "About" section (max 150 words) summarizing only verified facts from the resume.
+        
+        STRICT RULES:
+        - Never invent degrees, job titles, companies, years of experience, certifications, projects, or metrics not present in the resume.
+        - Do not assume a student or fresher has prior professional work experience unless stated in the resume.
+        - If certain details are absent, omit them rather than fabricating them.
         
         Return ONLY valid JSON: { "headline": "...", "about": "..." }
       `;
 
-      // FIX: Cast to 'any' to avoid TS errors
-      const res = (await window.puter.ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' })) as any;
+      const res = await ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' });
+      const rawContent = typeof res?.message?.content === 'string'
+        ? res.message.content
+        : Array.isArray(res?.message?.content)
+          ? res.message.content.map((c: any) => c.text || '').join('')
+          : '';
+      const cleanJson = rawContent.replace(/```json|```/g, '').trim();
+      const firstBrace = cleanJson.indexOf('{');
+      const lastBrace = cleanJson.lastIndexOf('}');
+      const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? cleanJson.slice(firstBrace, lastBrace + 1) : '{}';
+      const data = JSON.parse(jsonStr);
       
-      const cleanJson = res?.message?.content?.replace(/```json|```/g, '').trim();
-      const data = JSON.parse(cleanJson || '{}');
-      
-      setContent(prev => ({ ...prev, headline: data.headline, about: data.about }));
+      setContent(prev => ({ ...prev, headline: data.headline || "", about: data.about || "" }));
     } catch (e) {
       console.error(e);
       alert("AI is busy. Please try again.");
@@ -57,24 +81,36 @@ export function LinkedInOptimizer({ feedback }: { feedback: any }) {
 
   const generateNetworking = async () => {
     if (!targetRole) return alert("Please enter a company name (e.g. Google)!");
-    if (!window.puter) return;
     
     setIsGenerating(true);
     try {
       const prompt = `
         Act as a Career Coach. The user wants to connect with recruiters at: ${targetRole}.
+        Base the message ONLY on the candidate's actual resume details below:
+        ${resumeContextPrompt}
         
-        1. Write a 300-char connection note (polite, professional) to send to a recruiter.
+        1. Write a 300-char connection note (polite, professional) grounded strictly in the candidate's real background.
         2. Create a "Boolean Search String" to find University Recruiters or Talent Acquisition staff at ${targetRole} on LinkedIn via Google.
+        
+        STRICT RULES:
+        - Never invent experience, projects, degrees, or achievements not mentioned in the resume.
         
         Return ONLY valid JSON: { "message": "...", "searchQuery": "..." }
       `;
 
-      const res = (await window.puter.ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' })) as any;
-      const cleanJson = res?.message?.content?.replace(/```json|```/g, '').trim();
-      const data = JSON.parse(cleanJson || '{}');
+      const res = await ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' });
+      const rawContent = typeof res?.message?.content === 'string'
+        ? res.message.content
+        : Array.isArray(res?.message?.content)
+          ? res.message.content.map((c: any) => c.text || '').join('')
+          : '';
+      const cleanJson = rawContent.replace(/```json|```/g, '').trim();
+      const firstBrace = cleanJson.indexOf('{');
+      const lastBrace = cleanJson.lastIndexOf('}');
+      const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? cleanJson.slice(firstBrace, lastBrace + 1) : '{}';
+      const data = JSON.parse(jsonStr);
       
-      setContent(prev => ({ ...prev, message: data.message, searchQuery: data.searchQuery }));
+      setContent(prev => ({ ...prev, message: data.message || "", searchQuery: data.searchQuery || "" }));
     } catch (e) {
       console.error(e);
     } finally {

@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { usePuterStore } from "~/lib/puter";
+import type { PreservedResumeContext } from "~/routes/resume";
 
 interface CareerPathProps {
     feedback: any;
+    resumeContext?: PreservedResumeContext;
 }
 
 interface Path {
@@ -13,7 +15,7 @@ interface Path {
     skills_to_develop: string[];
 }
 
-export function CareerPath({ feedback }: CareerPathProps) {
+export function CareerPath({ feedback, resumeContext }: CareerPathProps) {
     const { ai } = usePuterStore();
     const [paths, setPaths] = useState<Path[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -21,31 +23,53 @@ export function CareerPath({ feedback }: CareerPathProps) {
     useEffect(() => {
         const fetchCareerPaths = async () => {
             setIsLoading(true);
+            const extractedResume = resumeContext?.resumeText?.trim();
+            const targetRole = resumeContext?.jobTitle?.trim();
+            const foundSkills = feedback?.skill_gap?.found_skills?.join(", ") || "";
+
             const prompt = `
-                Based on the skills and experience evident in this resume analysis, suggest 3 potential future career paths.
-                For each path, provide a title, a brief description, and a list of 2-3 key skills the user should focus on developing to achieve that role.
+                Based ONLY on the candidate's actual education, skills, projects, and experience in the resume below, suggest 3 realistic potential career paths.
+                For each path, provide a title, a brief description explaining how it connects to their actual background, and a list of 2-3 skills they still need to develop.
 
-                Resume Analysis:
-                ${JSON.stringify(feedback)}
+                Target Role (if specified): ${targetRole || "Not specified"}
+                Verified Skills from Analysis: ${foundSkills || "Not specified"}
+                Uploaded Resume Text:
+                ${extractedResume ? extractedResume.slice(0, 6000) : "Not available (older record — use analysis summary below)."}
 
-                Return your response as a single, valid JSON object with a "career_paths" key, which is an array of objects.
-                Example format:
+                Analysis Summary:
+                ${JSON.stringify(feedback).slice(0, 2500)}
+
+                STRICT GROUNDING RULES:
+                - Distinguish entry-level/fresher roles from senior/experienced positions; never assume a fresher has prior full-time work experience.
+                - Never invent degrees, certifications, companies, or projects not present in the resume.
+                - Never claim the candidate already has a skill merely because it is listed in skills_to_develop.
+
+                Return ONLY a valid JSON object with a "career_paths" key (no markdown code blocks):
                 {
                   "career_paths": [
                     {
-                      "title": "Senior Front-End Developer",
-                      "description": "Focus on deep expertise in a specific framework and mentoring junior developers.",
-                      "skills_to_develop": ["State Management (Redux/Zustand)", "Performance Optimization", "Team Leadership"]
+                      "title": "Junior Full-Stack Developer",
+                      "description": "Builds on your Java and SQL project work while adding modern frontend deployment skills.",
+                      "skills_to_develop": ["React State Management", "REST API Testing", "Docker Basics"]
                     }
                   ]
                 }
             `;
             
             try {
-                const response = await ai.chat(prompt);
+                const response = await ai.chat(prompt, undefined, false, { model: 'gpt-4o' });
                 if (response?.message?.content) {
-                    const result = JSON.parse(response.message.content as string);
-                    setPaths(result.career_paths || []);
+                    const raw = typeof response.message.content === 'string'
+                        ? response.message.content
+                        : Array.isArray(response.message.content)
+                            ? response.message.content.map((c: any) => c.text || '').join('')
+                            : String(response.message.content);
+                    const cleaned = raw.replace(/```json|```/g, '').trim();
+                    const firstBrace = cleaned.indexOf('{');
+                    const lastBrace = cleaned.lastIndexOf('}');
+                    const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? cleaned.slice(firstBrace, lastBrace + 1) : '{}';
+                    const result = JSON.parse(jsonStr);
+                    setPaths(Array.isArray(result.career_paths) ? result.career_paths : []);
                 }
             } catch (error) {
                 console.error("Failed to fetch career paths:", error);
@@ -55,7 +79,7 @@ export function CareerPath({ feedback }: CareerPathProps) {
         };
 
         fetchCareerPaths();
-    }, [feedback, ai]);
+    }, [feedback, resumeContext, ai]);
 
    return (
         // --- THIS IS THE FIX ---

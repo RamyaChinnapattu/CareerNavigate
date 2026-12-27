@@ -1,4 +1,5 @@
 import React from 'react'
+import type { PreservedResumeContext } from '~/routes/resume';
 
 interface Suggestion {
   type: "good" | "improve";
@@ -8,9 +9,10 @@ interface Suggestion {
 interface ATSProps {
   score: number;
   suggestions: Suggestion[];
+  resumeContext?: PreservedResumeContext;
 }
 
-const ATS: React.FC<ATSProps> = ({ score, suggestions }) => {
+const ATS: React.FC<ATSProps> = ({ score, suggestions, resumeContext }) => {
   // Determine background gradient based on score
   const gradientClass = score > 69
     ? 'from-green-100'
@@ -46,7 +48,9 @@ const ATS: React.FC<ATSProps> = ({ score, suggestions }) => {
       <div className="mb-6">
         <h3 className="text-xl font-semibold mb-2">{subtitle}</h3>
         <p className="text-gray-600 mb-4">
-          This score represents how well your resume is likely to perform in Applicant Tracking Systems used by employers.
+          This AI-assisted estimate reflects how well your uploaded resume aligns with Applicant Tracking Systems
+          {resumeContext?.jobTitle ? ` for ${resumeContext.jobTitle}` : ""}
+          {resumeContext?.companyName ? ` at ${resumeContext.companyName}` : ""}.
         </p>
 
         {/* Suggestions list */}

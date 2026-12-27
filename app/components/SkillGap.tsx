@@ -1,4 +1,5 @@
 // app/components/SkillGap.tsx
+import type { PreservedResumeContext } from "~/routes/resume";
 
 /**
  * Renders a list of skills.
@@ -108,10 +109,17 @@ const SkillList = ({
   );
 };
 
-export function SkillGap({ feedback }: { feedback: any }) {
+export function SkillGap({
+  feedback,
+  resumeContext,
+}: {
+  feedback: any;
+  resumeContext?: PreservedResumeContext;
+}) {
   const skillAnalysis = feedback?.skill_gap;
   const hasMissingSkills =
     skillAnalysis?.missing_skills && skillAnalysis.missing_skills.length > 0;
+  const hasJobDescription = Boolean(resumeContext?.jobDescription?.trim());
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
@@ -119,8 +127,9 @@ export function SkillGap({ feedback }: { feedback: any }) {
         <h3 className="text-2xl font-bold">Skill Gap Analysis</h3>
         {hasMissingSkills && (
           <p className="text-sm text-gray-600 mt-1">
-            Here are the skills you're missing, with direct links to find
-            resources.
+            {hasJobDescription
+              ? `Compared against your provided job description${resumeContext?.jobTitle ? ` for ${resumeContext.jobTitle}` : ""}, with direct links to find resources.`
+              : "No job description was provided — these gaps are inferred recommendations rather than requirements from a specific job posting."}
           </p>
         )}
       </div>

@@ -1,11 +1,15 @@
 // app/components/JobRecommendations.tsx
 import { useEffect, useState, useCallback } from "react";
 import { usePuterStore } from "~/lib/puter";
+import type { PreservedResumeContext } from "~/routes/resume";
 
-interface JobRecommendationsProps { feedback: any; }
+interface JobRecommendationsProps {
+    feedback: any;
+    resumeContext?: PreservedResumeContext;
+}
 interface Job { title: string; company_name: string; location: string; link: string; }
 
-export function JobRecommendations({ feedback }: JobRecommendationsProps) {
+export function JobRecommendations({ feedback, resumeContext }: JobRecommendationsProps) {
     const { ai } = usePuterStore();
     const [jobs, setJobs] = useState<Job[]>([]);
     const [status, setStatus] = useState("idle");
@@ -16,16 +20,24 @@ export function JobRecommendations({ feedback }: JobRecommendationsProps) {
         
         setStatus("loading");
         try {
-            // FIX: Ask for a VERY GENERIC title. Specific titles = No Results.
-            const keywordPrompt = `You are a data extraction tool.
-            Task: Extract the most relevant STANDARD job role title from this resume.
-            Rules: Keep it generic (e.g. use "Web Developer" instead of "Junior React JS Developer"). Max 2-3 words.
-            Output format: JSON { "title": "string" }
-            Resume: ${JSON.stringify(feedback).slice(0, 1500)}`;
+            const targetRole = resumeContext?.jobTitle?.trim();
+            const foundSkills = feedback?.skill_gap?.found_skills?.join(", ") || "";
+            const resumeExcerpt = resumeContext?.resumeText?.trim().slice(0, 3500) || "";
+
+            const keywordPrompt = `You are a job search query extractor.
+            Task: Determine the most relevant STANDARD job role title (max 2-3 words, e.g. "Java Developer", "Frontend Developer", "Data Analyst") using ONLY the candidate's actual resume skills/experience and target role below.
+            Rules:
+            - Do NOT invent skills or senior titles if the resume shows entry-level or student projects.
+            - Output ONLY valid JSON: { "title": "string" }
+
+            Target Role Provided: ${targetRole || "Not specified"}
+            Verified Skills: ${foundSkills || "Not specified"}
+            Resume Text:
+            ${resumeExcerpt || JSON.stringify(feedback).slice(0, 1500)}`;
             
             const keywordResponse = await ai.chat(keywordPrompt, undefined, false, { model: 'gpt-4o' });
             
-            let title = "Software Engineer";
+            let title = targetRole || "Software Engineer";
 
             if (keywordResponse?.message?.content) {
                 const raw = typeof keywordResponse.message.content === 'string' ? keywordResponse.message.content : JSON.stringify(keywordResponse.message.content);
@@ -54,7 +66,7 @@ export function JobRecommendations({ feedback }: JobRecommendationsProps) {
             console.error("Job error:", error);
             setStatus("error");
         }
-    }, [feedback, ai, mode]);
+    }, [feedback, resumeContext, ai, mode]);
 
     useEffect(() => { fetchRealJobs(); }, [fetchRealJobs]);
 

@@ -78,8 +78,12 @@ const Auth = () => {
                                         Log Out
                                     </button>
                                 ) : (
-                                    <button className={`${UI_BTN_PRIMARY} w-full !py-3 !text-base`} onClick={auth.signIn}>
-                                        Log In
+                                    <button
+                                        type="button"
+                                        className={`${UI_BTN_PRIMARY} w-full !py-3 !text-base`}
+                                        onClick={() => auth.signIn()}
+                                    >
+                                        Sign In / Sign Up
                                     </button>
                                 )}
                             </>

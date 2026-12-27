@@ -1,12 +1,17 @@
 import { create } from "zustand";
 
+export interface PuterSignInOptions {
+    request_auth?: boolean;
+    attempt_temp_user_creation?: boolean;
+}
+
 declare global {
     interface Window {
         puter: {
             auth: {
                 getUser: () => Promise<PuterUser>;
-                isSignedIn: () => Promise<boolean>;
-                signIn: () => Promise<void>;
+                isSignedIn: () => Promise<boolean> | boolean;
+                signIn: (options?: PuterSignInOptions) => Promise<unknown>;
                 signOut: () => Promise<void>;
             };
             fs: {
@@ -50,7 +55,7 @@ interface PuterStore {
     auth: {
         user: PuterUser | null;
         isAuthenticated: boolean;
-        signIn: () => Promise<void>;
+        signIn: (options?: PuterSignInOptions) => Promise<void>;
         signOut: () => Promise<void>;
         refreshUser: () => Promise<void>;
         checkAuthStatus: () => Promise<boolean>;
@@ -100,8 +105,46 @@ interface PuterStore {
 const getPuter = (): typeof window.puter | null =>
     typeof window !== "undefined" && window.puter ? window.puter : null;
 
+function extractAuthErrorMessage(err: unknown, fallback: string): string {
+    let raw = "";
+    if (err instanceof Error) {
+        raw = err.message;
+    } else if (typeof err === "string") {
+        raw = err;
+    } else if (err && typeof err === "object") {
+        const record = err as Record<string, unknown>;
+        const candidate = record.message ?? record.error ?? record.msg ?? record.error_description;
+        if (typeof candidate === "string") {
+            raw = candidate;
+        } else if (candidate && typeof candidate === "object" && "message" in candidate) {
+            const nested = (candidate as Record<string, unknown>).message;
+            if (typeof nested === "string") raw = nested;
+        }
+    }
+
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("popup_blocked") || lower.includes("popup blocked")) {
+        return "Sign-in window was blocked by your browser. Please allow popups for this site and try again.";
+    }
+    if (lower.includes("cancel") || lower.includes("closed") || lower.includes("aborted")) {
+        return "Sign-in was cancelled. Please click Sign In / Sign Up to try again.";
+    }
+    if (lower.includes("unauthorized")) {
+        return "Sign-in could not be completed. Please allow cookies for this site, disable any VPN or ad-blocker if active, and try again.";
+    }
+    if (lower.includes("network") || lower.includes("fetch")) {
+        return "Unable to connect right now. Please check your internet connection and try again.";
+    }
+
+    return fallback;
+}
+
 let initActive = false;
 let initCompleted = false;
+let signInInFlight: Promise<void> | null = null;
 
 export const usePuterStore = create<PuterStore>((set, get) => {
     // General operational errors (AI, FS, KV) must not wipe the user's auth session.
@@ -174,14 +217,17 @@ export const usePuterStore = create<PuterStore>((set, get) => {
                 return false;
             }
         } catch (err) {
-            const msg =
-                err instanceof Error ? err.message : "Failed to check auth status";
+            const msg = extractAuthErrorMessage(err, "Failed to check auth status");
             setAuthError(msg);
             return false;
         }
     };
 
-    const signIn = async (): Promise<void> => {
+    const signIn = async (options?: PuterSignInOptions): Promise<void> => {
+        if (signInInFlight) {
+            return signInInFlight;
+        }
+
         const puter = getPuter();
         if (!puter) {
             setAuthError("Puter.js not available");
@@ -190,13 +236,20 @@ export const usePuterStore = create<PuterStore>((set, get) => {
 
         set({ isLoading: true, error: null });
 
-        try {
-            await puter.auth.signIn();
-            await checkAuthStatus();
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : "Sign in failed";
-            setAuthError(msg);
-        }
+        const run = async () => {
+            try {
+                await puter.auth.signIn(options);
+                await checkAuthStatus();
+            } catch (err) {
+                const msg = extractAuthErrorMessage(err, "Sign in failed");
+                setAuthError(msg);
+            } finally {
+                signInInFlight = null;
+            }
+        };
+
+        signInInFlight = run();
+        return signInInFlight;
     };
 
     const signOut = async (): Promise<void> => {
@@ -224,7 +277,7 @@ export const usePuterStore = create<PuterStore>((set, get) => {
                 authChecked: true,
             });
         } catch (err) {
-            const msg = err instanceof Error ? err.message : "Sign out failed";
+            const msg = extractAuthErrorMessage(err, "Sign out failed");
             setError(msg);
         }
     };
@@ -254,8 +307,32 @@ export const usePuterStore = create<PuterStore>((set, get) => {
                 authChecked: true,
             });
         } catch (err) {
-            const msg = err instanceof Error ? err.message : "Failed to refresh user";
+            const msg = extractAuthErrorMessage(err, "Failed to refresh user");
             setAuthError(msg);
+        }
+    };
+
+    const syncSessionSilently = async () => {
+        const puter = getPuter();
+        if (!puter || !get().authChecked || get().isLoading) return;
+        try {
+            const signedIn = await puter.auth.isSignedIn();
+            if (!signedIn && get().auth.isAuthenticated) {
+                set({
+                    auth: {
+                        user: null,
+                        isAuthenticated: false,
+                        signIn: get().auth.signIn,
+                        signOut: get().auth.signOut,
+                        refreshUser: get().auth.refreshUser,
+                        checkAuthStatus: get().auth.checkAuthStatus,
+                        getUser: () => null,
+                    },
+                    authChecked: true,
+                });
+            }
+        } catch {
+            // Silent background check should not disrupt active UI
         }
     };
 
@@ -264,8 +341,21 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             return () => {};
         }
 
+        const handleVisibilityOrFocus = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+                return;
+            }
+            void syncSessionSilently();
+        };
+
+        window.addEventListener("focus", handleVisibilityOrFocus);
+        document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
         if (initCompleted) {
-            return () => {};
+            return () => {
+                window.removeEventListener("focus", handleVisibilityOrFocus);
+                document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+            };
         }
 
         const puter = getPuter();
@@ -273,11 +363,17 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             initCompleted = true;
             set({ puterReady: true });
             void checkAuthStatus();
-            return () => {};
+            return () => {
+                window.removeEventListener("focus", handleVisibilityOrFocus);
+                document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+            };
         }
 
         if (initActive) {
-            return () => {};
+            return () => {
+                window.removeEventListener("focus", handleVisibilityOrFocus);
+                document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+            };
         }
 
         initActive = true;
@@ -306,6 +402,8 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             clearInterval(intervalId);
             if (timeoutId !== undefined) clearTimeout(timeoutId);
             initActive = false;
+            window.removeEventListener("focus", handleVisibilityOrFocus);
+            document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
         };
     };
 

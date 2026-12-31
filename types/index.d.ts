@@ -48,6 +48,10 @@ interface Feedback {
             explanation: string;
         }[];
     };
+    skill_gap?: {
+        found_skills: string[];
+        missing_skills: string[];
+    };
 }
 // types/index.d.ts
 

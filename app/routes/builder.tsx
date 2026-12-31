@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { usePuterStore } from "~/lib/puter";
+import { extractAiText } from "~/lib/ai-utils";
 import { ProtectedRoute } from "~/components/ProtectedRoute";
 import { AppHeader } from "~/components/AppHeader";
 import {
@@ -1035,16 +1036,14 @@ function ResumeBuilderContent() {
         - Never include placeholders like [Your Name], [Company Name], or [Project Name].
         - Never invent skills, projects, metrics, or company facts not provided above.`;
         
-        const res = await ai.chat(prompt, undefined, false, { model: 'gpt-4o' });
+        const res = await ai.chat(prompt, undefined, false, {
+            temperature: 0.4,
+            maxOutputTokens: 600,
+        });
         
-        if(res?.message?.content) {
-            const raw = res.message.content;
-            let text = typeof raw === 'string'
-                ? raw
-                : Array.isArray(raw)
-                    ? raw.map((part: any) => (typeof part === 'string' ? part : part?.text || '')).join('\n')
-                    : String(raw);
-            text = text.replace(/^["']|["']$/g, '').replace(/```/g, '').trim();
+        const extracted = extractAiText(res);
+        if (extracted) {
+            const text = extracted.replace(/^["']|["']$/g, '').replace(/```/g, '').trim();
             setClContent(text);
         } else {
             throw new Error("Empty AI response");

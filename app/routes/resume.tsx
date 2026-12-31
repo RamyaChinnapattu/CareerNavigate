@@ -54,49 +54,126 @@ const ResumeContent = () => {
         resumePath: '',
     });
     const [feedback, setFeedback] = useState<any | null>(null);
+    const [loadStatus, setLoadStatus] = useState<'loading' | 'ready' | 'not_found' | 'error'>('loading');
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [wasTruncated, setWasTruncated] = useState(false);
     const [view, setView] = useState<ViewMode>('dashboard');
 
     // Load Data (only mounts after ProtectedRoute confirms auth)
     useEffect(() => {
-        const loadResume = async () => {
-            if (!id) return;
-            const resume = await kv.get(`resume:${id}`);
-            if(!resume) return;
-            const data = JSON.parse(resume);
-            setFeedback(data.feedback);
-            setResumePath(data.resumePath || '');
-            setResumeContext({
-                id: String(data.id || id),
-                resumeText: typeof data.resumeText === 'string' ? data.resumeText : '',
-                jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : '',
-                companyName: typeof data.companyName === 'string' ? data.companyName : '',
-                jobDescription: typeof data.jobDescription === 'string' ? data.jobDescription : '',
-                resumePath: typeof data.resumePath === 'string' ? data.resumePath : '',
-            });
+        let cancelled = false;
+        let createdResumeUrl = '';
+        let createdImageUrl = '';
 
-            if (data.resumePath) {
-                const resumeBlob = await fs.read(data.resumePath);
-                if(resumeBlob) {
-                    const pdfBlob = new Blob([resumeBlob], { type: 'application/pdf' });
-                    setResumeUrl(URL.createObjectURL(pdfBlob));
+        setLoadStatus('loading');
+        setLoadError(null);
+        setFeedback(null);
+        setImageUrl('');
+        setResumeUrl('');
+
+        const loadResume = async () => {
+            if (!id) {
+                if (!cancelled) {
+                    setLoadStatus('not_found');
+                    setLoadError('No resume ID was provided.');
                 }
+                return;
             }
-            if (data.imagePath) {
-                const imageBlob = await fs.read(data.imagePath);
-                if(imageBlob) {
-                    setImageUrl(URL.createObjectURL(imageBlob));
+
+            try {
+                const resume = await kv.get(`resume:${id}`);
+                if (cancelled) return;
+
+                if (!resume) {
+                    setLoadStatus('not_found');
+                    setLoadError('This resume analysis could not be found. It may have been deleted or belong to another account.');
+                    return;
+                }
+
+                const data = JSON.parse(resume);
+                if (!data || typeof data !== 'object' || !data.feedback) {
+                    setLoadStatus('error');
+                    setLoadError('The saved resume record is incomplete or corrupted.');
+                    return;
+                }
+
+                setFeedback(data.feedback);
+                setWasTruncated(Boolean(data.wasTruncated));
+                setResumePath(data.resumePath || '');
+                setResumeContext({
+                    id: String(data.id || id),
+                    resumeText: typeof data.resumeText === 'string' ? data.resumeText : '',
+                    jobTitle: typeof data.jobTitle === 'string' ? data.jobTitle : '',
+                    companyName: typeof data.companyName === 'string' ? data.companyName : '',
+                    jobDescription: typeof data.jobDescription === 'string' ? data.jobDescription : '',
+                    resumePath: typeof data.resumePath === 'string' ? data.resumePath : '',
+                });
+                setLoadStatus('ready');
+
+                if (data.resumePath) {
+                    const resumeBlob = await fs.read(data.resumePath);
+                    if (!cancelled && resumeBlob) {
+                        const pdfBlob = new Blob([resumeBlob], { type: 'application/pdf' });
+                        createdResumeUrl = URL.createObjectURL(pdfBlob);
+                        setResumeUrl(createdResumeUrl);
+                    }
+                }
+                if (data.imagePath) {
+                    const imageBlob = await fs.read(data.imagePath);
+                    if (!cancelled && imageBlob) {
+                        createdImageUrl = URL.createObjectURL(imageBlob);
+                        setImageUrl(createdImageUrl);
+                    }
+                }
+            } catch (err) {
+                if (!cancelled) {
+                    setLoadStatus('error');
+                    setLoadError(err instanceof Error ? err.message : 'Failed to load resume analysis.');
                 }
             }
         };
+
         loadResume();
+
+        return () => {
+            cancelled = true;
+            if (createdResumeUrl) URL.revokeObjectURL(createdResumeUrl);
+            if (createdImageUrl) URL.revokeObjectURL(createdImageUrl);
+        };
     }, [id, fs, kv]);
 
     const backToDash = () => setView('dashboard');
 
-    if (!feedback) {
+    if (loadStatus === 'loading') {
         return (
             <div className="flex items-center justify-center h-screen bg-gray-50">
                  <img src="/images/resume-scan-2.gif" className="w-96" alt="Loading..." />
+            </div>
+        );
+    }
+
+    if (loadStatus === 'not_found' || loadStatus === 'error' || !feedback) {
+        return (
+            <div className={UI_PAGE_BG}>
+                <AppHeader title="Resume Analysis" />
+                <div className="max-w-xl mx-auto px-4 py-16">
+                    <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center shadow-sm space-y-4">
+                        <h2 className="text-xl font-bold text-gray-900">
+                            {loadStatus === 'not_found' ? 'Resume Analysis Not Found' : 'Unable to Load Analysis'}
+                        </h2>
+                        <p className="text-sm text-gray-600">
+                            {loadError || 'We could not load this resume analysis.'}
+                        </p>
+                        <div className="flex items-center justify-center gap-3 pt-2">
+                            <Link to="/upload" className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors">
+                                Upload a Resume
+                            </Link>
+                            <Link to="/" className={UI_BTN_SECONDARY}>
+                                Back to Home
+                            </Link>
+                        </div>
+                    </div>
+                </div>
             </div>
         );
     }
@@ -143,7 +220,26 @@ const ResumeContent = () => {
                         <div className="space-y-8 animate-in fade-in slide-in-from-bottom-8 duration-700">
                             {/* Summary Card */}
                             <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 relative overflow-hidden">
-                                <div className="relative z-10">
+                                <div className="relative z-10 space-y-4">
+                                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-gray-600">
+                                        <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
+                                            {resumeContext.jobTitle
+                                                ? `Target: ${resumeContext.jobTitle}${resumeContext.companyName ? ` at ${resumeContext.companyName}` : ''}`
+                                                : resumeContext.companyName
+                                                ? `Target Company: ${resumeContext.companyName}`
+                                                : 'General Resume Assessment'}
+                                        </span>
+                                        {!resumeContext.jobDescription.trim() && (
+                                            <span className="px-2.5 py-1 rounded-full bg-gray-100 text-gray-600">
+                                                No job description provided (general assessment)
+                                            </span>
+                                        )}
+                                        {wasTruncated && (
+                                            <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                                                Long resume condensed to 12,000 chars
+                                            </span>
+                                        )}
+                                    </div>
                                     <Summary feedback={feedback} />
                                 </div>
                                 <div className="absolute top-0 right-0 w-64 h-64 bg-blue-50 rounded-full blur-3xl -mr-16 -mt-16 z-0"></div>

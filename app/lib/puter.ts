@@ -3,48 +3,11 @@ import { create } from "zustand";
 export interface PuterSignInOptions {
     request_auth?: boolean;
     attempt_temp_user_creation?: boolean;
-}
-
-declare global {
-    interface Window {
-        puter: {
-            auth: {
-                getUser: () => Promise<PuterUser>;
-                isSignedIn: () => Promise<boolean> | boolean;
-                signIn: (options?: PuterSignInOptions) => Promise<unknown>;
-                signOut: () => Promise<void>;
-            };
-            fs: {
-                write: (
-                    path: string,
-                    data: string | File | Blob
-                ) => Promise<File | undefined>;
-                read: (path: string) => Promise<Blob>;
-                upload: (file: File[] | Blob[]) => Promise<FSItem>;
-                delete: (path: string) => Promise<void>;
-                readdir: (path: string) => Promise<FSItem[] | undefined>;
-            };
-            ai: {
-                chat: (
-                    prompt: string | ChatMessage[],
-                    imageURL?: string | PuterChatOptions,
-                    testMode?: boolean,
-                    options?: PuterChatOptions
-                ) => Promise<Object>;
-                img2txt: (
-                    image: string | File | Blob,
-                    testMode?: boolean
-                ) => Promise<string>;
-            };
-            kv: {
-                get: (key: string) => Promise<string | null>;
-                set: (key: string, value: string) => Promise<boolean>;
-                delete: (key: string) => Promise<boolean>;
-                list: (pattern: string, returnValues?: boolean) => Promise<string[]>;
-                flush: () => Promise<boolean>;
-            };
-        };
-    }
+    mode?: "login" | "register";
+    identifier?: string;
+    username?: string;
+    email?: string;
+    password?: string;
 }
 
 interface PuterStore {
@@ -102,8 +65,8 @@ interface PuterStore {
     clearError: () => void;
 }
 
-const getPuter = (): typeof window.puter | null =>
-    typeof window !== "undefined" && window.puter ? window.puter : null;
+let initCompleted = false;
+let signInInFlight: Promise<void> | null = null;
 
 function extractAuthErrorMessage(err: unknown, fallback: string): string {
     let raw = "";
@@ -142,9 +105,7 @@ function extractAuthErrorMessage(err: unknown, fallback: string): string {
     return fallback;
 }
 
-let initActive = false;
-let initCompleted = false;
-let signInInFlight: Promise<void> | null = null;
+
 
 export const usePuterStore = create<PuterStore>((set, get) => {
     // General operational errors (AI, FS, KV) must not wipe the user's auth session.
@@ -174,18 +135,17 @@ export const usePuterStore = create<PuterStore>((set, get) => {
     };
 
     const checkAuthStatus = async (): Promise<boolean> => {
-        const puter = getPuter();
-        if (!puter) {
-            setAuthError("Puter.js not available");
-            return false;
-        }
-
         set({ isLoading: true, error: null });
 
         try {
-            const isSignedIn = await puter.auth.isSignedIn();
-            if (isSignedIn) {
-                const user = await puter.auth.getUser();
+            const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+            if (!res.ok) {
+                throw new Error("Failed to check auth status");
+            }
+            const data = (await res.json()) as { user?: PuterUser | null };
+            const user = data.user ?? null;
+
+            if (user) {
                 set({
                     auth: {
                         user,
@@ -228,20 +188,56 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             return signInInFlight;
         }
 
-        const puter = getPuter();
-        if (!puter) {
-            setAuthError("Puter.js not available");
-            return;
-        }
-
         set({ isLoading: true, error: null });
 
         const run = async () => {
             try {
-                await puter.auth.signIn(options);
-                await checkAuthStatus();
+                const isRegister = options?.mode === "register";
+                const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
+                const payload = isRegister
+                    ? {
+                          username: options?.username ?? "",
+                          email: options?.email ?? "",
+                          password: options?.password ?? "",
+                      }
+                    : {
+                          identifier: options?.identifier ?? options?.username ?? options?.email ?? "",
+                          password: options?.password ?? "",
+                      };
+
+                const res = await fetch(endpoint, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "same-origin",
+                    body: JSON.stringify(payload),
+                });
+
+                const data = (await res.json().catch(() => ({}))) as {
+                    user?: PuterUser;
+                    error?: string;
+                };
+
+                if (!res.ok || !data.user) {
+                    throw new Error(data.error || (isRegister ? "Registration failed" : "Sign in failed"));
+                }
+
+                const user = data.user;
+                set({
+                    auth: {
+                        user,
+                        isAuthenticated: true,
+                        signIn: get().auth.signIn,
+                        signOut: get().auth.signOut,
+                        refreshUser: get().auth.refreshUser,
+                        checkAuthStatus: get().auth.checkAuthStatus,
+                        getUser: () => user,
+                    },
+                    isLoading: false,
+                    authChecked: true,
+                    error: null,
+                });
             } catch (err) {
-                const msg = extractAuthErrorMessage(err, "Sign in failed");
+                const msg = err instanceof Error ? err.message : "Sign in failed";
                 setAuthError(msg);
             } finally {
                 signInInFlight = null;
@@ -253,16 +249,16 @@ export const usePuterStore = create<PuterStore>((set, get) => {
     };
 
     const signOut = async (): Promise<void> => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
-        }
-
         set({ isLoading: true, error: null });
 
         try {
-            await puter.auth.signOut();
+            const res = await fetch("/api/auth/logout", {
+                method: "POST",
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                throw new Error("Sign out failed");
+            }
             set({
                 auth: {
                     user: null,
@@ -283,40 +279,16 @@ export const usePuterStore = create<PuterStore>((set, get) => {
     };
 
     const refreshUser = async (): Promise<void> => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
-        }
-
-        set({ isLoading: true, error: null });
-
-        try {
-            const user = await puter.auth.getUser();
-            set({
-                auth: {
-                    user,
-                    isAuthenticated: true,
-                    signIn: get().auth.signIn,
-                    signOut: get().auth.signOut,
-                    refreshUser: get().auth.refreshUser,
-                    checkAuthStatus: get().auth.checkAuthStatus,
-                    getUser: () => user,
-                },
-                isLoading: false,
-                authChecked: true,
-            });
-        } catch (err) {
-            const msg = extractAuthErrorMessage(err, "Failed to refresh user");
-            setAuthError(msg);
-        }
+        await checkAuthStatus();
     };
 
     const syncSessionSilently = async () => {
-        const puter = getPuter();
-        if (!puter || !get().authChecked || get().isLoading) return;
+        if (!get().authChecked || get().isLoading) return;
         try {
-            const signedIn = await puter.auth.isSignedIn();
+            const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+            if (!res.ok) return;
+            const data = (await res.json()) as { user?: PuterUser | null };
+            const signedIn = Boolean(data.user);
             if (!signedIn && get().auth.isAuthenticated) {
                 set({
                     auth: {
@@ -358,214 +330,257 @@ export const usePuterStore = create<PuterStore>((set, get) => {
             };
         }
 
-        const puter = getPuter();
-        if (puter) {
-            initCompleted = true;
-            set({ puterReady: true });
-            void checkAuthStatus();
-            return () => {
-                window.removeEventListener("focus", handleVisibilityOrFocus);
-                document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-            };
-        }
-
-        if (initActive) {
-            return () => {
-                window.removeEventListener("focus", handleVisibilityOrFocus);
-                document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-            };
-        }
-
-        initActive = true;
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-        const intervalId = setInterval(() => {
-            if (getPuter()) {
-                clearInterval(intervalId);
-                if (timeoutId !== undefined) clearTimeout(timeoutId);
-                initActive = false;
-                initCompleted = true;
-                set({ puterReady: true });
-                void checkAuthStatus();
-            }
-        }, 100);
-
-        timeoutId = setTimeout(() => {
-            clearInterval(intervalId);
-            initActive = false;
-            if (!getPuter()) {
-                setAuthError("Puter.js failed to load within 10 seconds");
-            }
-        }, 10000);
+        initCompleted = true;
+        void checkAuthStatus();
 
         return () => {
-            clearInterval(intervalId);
-            if (timeoutId !== undefined) clearTimeout(timeoutId);
-            initActive = false;
             window.removeEventListener("focus", handleVisibilityOrFocus);
             document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
         };
     };
 
     const write = async (path: string, data: string | File | Blob) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const fileObj =
+                data instanceof File
+                    ? data
+                    : new File(
+                          [data],
+                          path.split("/").pop() || "file.txt",
+                          { type: typeof data === "string" ? "text/plain" : data.type || "application/octet-stream" }
+                      );
+            const formData = new FormData();
+            formData.append("file", fileObj);
+            const res = await fetch("/api/files", {
+                method: "POST",
+                credentials: "same-origin",
+                body: formData,
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to write file");
+            }
+            return fileObj;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to write file");
+            return undefined;
         }
-        return puter.fs.write(path, data);
     };
 
-    const readDir = async (path: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+    const readDir = async (_path: string) => {
+        try {
+            const res = await fetch("/api/files?op=list", { credentials: "same-origin" });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to list files");
+            }
+            const data = (await res.json()) as { files?: FSItem[] };
+            return data.files || [];
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to list files");
+            return undefined;
         }
-        return puter.fs.readdir(path);
     };
 
     const readFile = async (path: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch(`/api/files?path=${encodeURIComponent(path)}`, {
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to read file");
+            }
+            return await res.blob();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to read file");
+            return undefined;
         }
-        return puter.fs.read(path);
     };
 
     const upload = async (files: File[] | Blob[]) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            if (!files || files.length === 0) return undefined;
+            const formData = new FormData();
+            const first = files[0];
+            const fileObj =
+                first instanceof File
+                    ? first
+                    : new File([first], "upload.bin", { type: first.type || "application/octet-stream" });
+            formData.append("file", fileObj);
+
+            const res = await fetch("/api/files", {
+                method: "POST",
+                credentials: "same-origin",
+                body: formData,
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to upload file");
+            }
+            const data = (await res.json()) as { file?: FSItem };
+            return data.file;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to upload file");
+            return undefined;
         }
-        return puter.fs.upload(files);
     };
 
     const deleteFile = async (path: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch(`/api/files?path=${encodeURIComponent(path)}`, {
+                method: "DELETE",
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to delete file");
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete file");
         }
-        return puter.fs.delete(path);
     };
 
     const chat = async (
         prompt: string | ChatMessage[],
-        imageURL?: string | PuterChatOptions,
-        testMode?: boolean,
+        _imageURL?: string | PuterChatOptions,
+        _testMode?: boolean,
         options?: PuterChatOptions
     ) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
-        }
-        // return puter.ai.chat(prompt, imageURL, testMode, options);
-        return puter.ai.chat(prompt, imageURL, testMode, options) as Promise<
-            AIResponse | undefined
-        >;
-    };
-    const feedback = async (path: string, message: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
-        }
+        try {
+            const res = await fetch("/api/ai/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ prompt, options }),
+            });
 
-        return puter.ai.chat(
-            [
-                {
-                    role: "user",
-                    content: [
-                        {
-                            type: "file",
-                            puter_path: path,
-                        },
-                        {
-                            type: "text",
-                            text: message,
-                        },
-                    ],
-                },
-            ],
-            { model: "gpt-4o" } // <--- CHANGED THIS LINE (was claude-3-7-sonnet)
-        ) as Promise<AIResponse | undefined>;
-    };
-    const img2txt = async (image: string | File | Blob, testMode?: boolean) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+            const data = (await res.json().catch(() => ({}))) as AIResponse & {
+                error?: string;
+            };
+
+            if (!res.ok) {
+                throw new Error(data.error || `AI request failed (${res.status})`);
+            }
+
+            return data;
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "AI request failed";
+            setError(msg);
+            throw err;
         }
-        return puter.ai.img2txt(image, testMode);
+    };
+
+    const feedback = async (_path: string, message: string) => {
+        return chat(message);
+    };
+
+    const img2txt = async (_image: string | File | Blob, _testMode?: boolean) => {
+        setError("Image OCR is not enabled; please upload a text-based PDF.");
+        return undefined;
     };
 
     const getKV = async (key: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch(`/api/kv?op=get&key=${encodeURIComponent(key)}`, {
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to read KV");
+            }
+            const data = (await res.json()) as { value?: string | null };
+            return data.value ?? null;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to read KV");
+            return undefined;
         }
-        return puter.kv.get(key);
     };
 
     const setKV = async (key: string, value: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch("/api/kv", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ op: "set", key, value }),
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to save KV");
+            }
+            return true;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to save KV");
+            return false;
         }
-        return puter.kv.set(key, value);
     };
 
     const deleteKV = async (key: string) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch("/api/kv", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ op: "delete", key }),
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to delete KV");
+            }
+            return true;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete KV");
+            return false;
         }
-        const kvAny = puter.kv as unknown as {
-            del?: (k: string) => Promise<boolean>;
-            delete?: (k: string) => Promise<boolean>;
-        };
-        if (typeof kvAny.del === "function") {
-            return kvAny.del(key);
-        }
-        if (typeof kvAny.delete === "function") {
-            return kvAny.delete(key);
-        }
-        return puter.kv.set(key, "");
     };
 
     const listKV = async (pattern: string, returnValues?: boolean) => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const params = new URLSearchParams({
+                op: "list",
+                pattern,
+                returnValues: String(Boolean(returnValues)),
+            });
+            const res = await fetch(`/api/kv?${params.toString()}`, {
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to list KV");
+            }
+            const data = (await res.json()) as { items?: string[] | KVItem[] };
+            return data.items || [];
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to list KV");
+            return undefined;
         }
-        if (returnValues === undefined) {
-            returnValues = false;
-        }
-        return puter.kv.list(pattern, returnValues);
     };
 
     const flushKV = async () => {
-        const puter = getPuter();
-        if (!puter) {
-            setError("Puter.js not available");
-            return;
+        try {
+            const res = await fetch("/api/kv", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ op: "flush" }),
+            });
+            if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || "Failed to flush KV");
+            }
+            return true;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to flush KV");
+            return false;
         }
-        return puter.kv.flush();
     };
 
     return {
         isLoading: true,
         authChecked: false,
         error: null,
-        puterReady: false,
+        puterReady: true,
         auth: {
             user: null,
             isAuthenticated: false,

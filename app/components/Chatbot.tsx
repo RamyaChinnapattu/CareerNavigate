@@ -1,6 +1,7 @@
 // app/components/Chatbot.tsx
 import { useEffect, useRef, useState } from "react";
 import { usePuterStore } from "~/lib/puter";
+import { extractAiText } from "~/lib/ai-utils";
 import type { PreservedResumeContext } from "~/routes/resume";
 
 interface ChatbotProps {
@@ -28,18 +29,29 @@ export function Chatbot({ feedback, resumePath, resumeContext, onClose }: Chatbo
         const targetCompany = resumeContext?.companyName?.trim();
         const targetJD = resumeContext?.jobDescription?.trim();
 
+        const conciseSummary = {
+            overallScore: feedback?.overallScore ?? null,
+            atsScore: feedback?.ATS?.score ?? null,
+            foundSkills: feedback?.skill_gap?.found_skills ?? [],
+            missingSkills: feedback?.skill_gap?.missing_skills ?? [],
+            topImprovements: [
+                ...(feedback?.ATS?.tips?.filter((t: any) => t.type === "improve").map((t: any) => t.tip) ?? []),
+                ...(feedback?.content?.tips?.filter((t: any) => t.type === "improve").map((t: any) => t.tip) ?? []),
+            ].slice(0, 6),
+        };
+
         const initialSystemMessage: Message = {
             role: "system",
             content: `You are 'CareerNavigate AI', an expert career coach.
 
 TARGET ROLE: ${targetRole || "Not specified"}
 TARGET COMPANY: ${targetCompany || "Not specified"}
-${targetJD ? `TARGET JOB DESCRIPTION:\n${targetJD.slice(0, 2000)}\n` : ""}
+${targetJD ? `TARGET JOB DESCRIPTION:\n${targetJD.slice(0, 1500)}\n` : ""}
 UPLOADED RESUME TEXT:
-${extractedResume ? extractedResume.slice(0, 8000) : "Not available in saved record (use analysis summary below)."}
+${extractedResume ? extractedResume.slice(0, 6000) : "Not available in saved record (use analysis summary below)."}
 
 RESUME ANALYSIS SUMMARY:
-${JSON.stringify(feedback).slice(0, 3000)}
+${JSON.stringify(conciseSummary)}
 
 STRICT GROUNDING RULES:
 - Base your answers strictly on the uploaded resume text, analysis summary, and job description above.
@@ -70,58 +82,30 @@ STRICT GROUNDING RULES:
         setIsLoading(true);
 
         try {
-            // FIX: We reconstruct the payload cleanly every time
-            // If it's the VERY FIRST user message and we have a file, we attach it.
-            // Otherwise, we just send the text history.
-            
-            let promptToSend: any = newHistory;
-
-            if (resumePath && messages.length === 2) { 
-                // This is the specific format Puter expects for files
-                promptToSend = [
-                    messages[0], // System
-                    messages[1], // AI Greeting
-                    { 
-                        role: "user", 
-                        content: [
-                            { type: "text", text: input },
-                            { type: "file", puter_path: resumePath } 
-                        ] 
-                    }
-                ];
-            } else if (resumePath) {
-                 // For subsequent messages, we don't re-send the file (context window remembers it usually)
-                 // But we keep the text history
-                 promptToSend = newHistory;
-            }
-
+            // Keep system prompt + recent 12 turns to preserve continuity without unbounded token growth
+            const systemMessages = newHistory.filter((m) => m.role === "system");
+            const recentTurns = newHistory.filter((m) => m.role !== "system").slice(-12);
             const response = await ai.chat(
-                promptToSend, 
-                undefined, 
-                false,     
-                { model: 'gpt-4o' } 
+                [...systemMessages, ...recentTurns],
+                undefined,
+                false,
+                { temperature: 0.35, maxOutputTokens: 1200 }
             );
             
             if (response && response.message) {
-                // Normalize content to a string — the Puter SDK may return a string or an array
-                let content: string;
-                const raw = response.message.content;
-                if (Array.isArray(raw)) {
-                    content = raw.map(item => typeof item === 'string' ? item : JSON.stringify(item)).join("\n");
-                } else if (typeof raw === 'string') {
-                    content = raw;
-                } else {
-                    content = String(raw);
+                const content = extractAiText(response);
+                if (!content) {
+                    throw new Error("Empty response from AI");
                 }
-
                 const aiMsg: Message = { role: "assistant", content };
                 setMessages(prev => [...prev, aiMsg]);
             }
         } catch (error: any) {
-            console.error("Chat error details:", JSON.stringify(error, null, 2));
+            console.error("Chat error details:", error);
+            const errMsg = error instanceof Error ? error.message : "Unable to reach the AI service right now. Please try again.";
             setMessages(prev => [...prev, { 
                 role: "assistant", 
-                content: `I'm having trouble connecting to the network right now. Please try asking again!` 
+                content: errMsg
             }]);
         } finally {
             setIsLoading(false);

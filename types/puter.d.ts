@@ -16,6 +16,7 @@ interface FSItem {
 interface PuterUser {
     uuid: string;
     username: string;
+    email?: string;
 }
 
 interface KVItem {
@@ -38,7 +39,10 @@ interface PuterChatOptions {
     model?: string;
     stream?: boolean;
     max_tokens?: number;
+    maxOutputTokens?: number;
     temperature?: number;
+    responseFormat?: "json" | "text";
+    responseMimeType?: "application/json" | "text/plain";
     tools?: {
         type: "function";
         function: {

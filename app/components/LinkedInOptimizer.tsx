@@ -1,6 +1,7 @@
 // app/components/LinkedInOptimizer.tsx
 import { useState } from "react";
 import { usePuterStore } from "~/lib/puter";
+import { safeParseAiJson } from "~/lib/ai-utils";
 import type { PreservedResumeContext } from "~/routes/resume";
 
 interface LinkedInState {
@@ -20,6 +21,7 @@ export function LinkedInOptimizer({
   const { ai } = usePuterStore();
   const [activeTab, setActiveTab] = useState<'profile' | 'network'>('profile');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [targetRole, setTargetRole] = useState(resumeContext?.companyName || "");
   
   const [content, setContent] = useState<LinkedInState>({
@@ -42,6 +44,7 @@ export function LinkedInOptimizer({
 
   const generateProfile = async () => {
     setIsGenerating(true);
+    setErrorMsg(null);
     try {
       const prompt = `
         Act as a LinkedIn career advisor. Based ONLY on the candidate's actual resume information below:
@@ -58,39 +61,47 @@ export function LinkedInOptimizer({
         Return ONLY valid JSON: { "headline": "...", "about": "..." }
       `;
 
-      const res = await ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' });
-      const rawContent = typeof res?.message?.content === 'string'
-        ? res.message.content
-        : Array.isArray(res?.message?.content)
-          ? res.message.content.map((c: any) => c.text || '').join('')
-          : '';
-      const cleanJson = rawContent.replace(/```json|```/g, '').trim();
-      const firstBrace = cleanJson.indexOf('{');
-      const lastBrace = cleanJson.lastIndexOf('}');
-      const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? cleanJson.slice(firstBrace, lastBrace + 1) : '{}';
-      const data = JSON.parse(jsonStr);
-      
-      setContent(prev => ({ ...prev, headline: data.headline || "", about: data.about || "" }));
+      const res = await ai.chat(prompt, undefined, false, {
+        responseFormat: 'json',
+        temperature: 0.3,
+        maxOutputTokens: 800,
+      });
+      const parsed = safeParseAiJson<{ headline?: string; about?: string }>(res, (val) => {
+        if (!val || typeof val !== "object" || Array.isArray(val)) return null;
+        return val as { headline?: string; about?: string };
+      });
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      setContent(prev => ({
+        ...prev,
+        headline: typeof parsed.data.headline === "string" ? parsed.data.headline : "",
+        about: typeof parsed.data.about === "string" ? parsed.data.about : "",
+      }));
     } catch (e) {
       console.error(e);
-      alert("AI is busy. Please try again.");
+      setErrorMsg(e instanceof Error ? e.message : "Failed to generate LinkedIn profile suggestions. Please try again.");
     } finally {
       setIsGenerating(false);
     }
   };
 
   const generateNetworking = async () => {
-    if (!targetRole) return alert("Please enter a company name (e.g. Google)!");
+    if (!targetRole.trim()) {
+      setErrorMsg("Please enter a company name (e.g. Google) first.");
+      return;
+    }
     
     setIsGenerating(true);
+    setErrorMsg(null);
     try {
       const prompt = `
-        Act as a Career Coach. The user wants to connect with recruiters at: ${targetRole}.
+        Act as a Career Coach. The user wants to connect with recruiters at: ${targetRole.trim()}.
         Base the message ONLY on the candidate's actual resume details below:
         ${resumeContextPrompt}
         
         1. Write a 300-char connection note (polite, professional) grounded strictly in the candidate's real background.
-        2. Create a "Boolean Search String" to find University Recruiters or Talent Acquisition staff at ${targetRole} on LinkedIn via Google.
+        2. Create a "Boolean Search String" to find University Recruiters or Talent Acquisition staff at ${targetRole.trim()} on LinkedIn via Google.
         
         STRICT RULES:
         - Never invent experience, projects, degrees, or achievements not mentioned in the resume.
@@ -98,21 +109,26 @@ export function LinkedInOptimizer({
         Return ONLY valid JSON: { "message": "...", "searchQuery": "..." }
       `;
 
-      const res = await ai.chat(prompt, undefined, false, { model: 'gpt-4o-mini' });
-      const rawContent = typeof res?.message?.content === 'string'
-        ? res.message.content
-        : Array.isArray(res?.message?.content)
-          ? res.message.content.map((c: any) => c.text || '').join('')
-          : '';
-      const cleanJson = rawContent.replace(/```json|```/g, '').trim();
-      const firstBrace = cleanJson.indexOf('{');
-      const lastBrace = cleanJson.lastIndexOf('}');
-      const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? cleanJson.slice(firstBrace, lastBrace + 1) : '{}';
-      const data = JSON.parse(jsonStr);
-      
-      setContent(prev => ({ ...prev, message: data.message || "", searchQuery: data.searchQuery || "" }));
+      const res = await ai.chat(prompt, undefined, false, {
+        responseFormat: 'json',
+        temperature: 0.3,
+        maxOutputTokens: 600,
+      });
+      const parsed = safeParseAiJson<{ message?: string; searchQuery?: string }>(res, (val) => {
+        if (!val || typeof val !== "object" || Array.isArray(val)) return null;
+        return val as { message?: string; searchQuery?: string };
+      });
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      setContent(prev => ({
+        ...prev,
+        message: typeof parsed.data.message === "string" ? parsed.data.message : "",
+        searchQuery: typeof parsed.data.searchQuery === "string" ? parsed.data.searchQuery : "",
+      }));
     } catch (e) {
       console.error(e);
+      setErrorMsg(e instanceof Error ? e.message : "Failed to generate networking message. Please try again.");
     } finally {
       setIsGenerating(false);
     }
@@ -152,6 +168,11 @@ export function LinkedInOptimizer({
 
       {/* Content Area */}
       <div className="p-8 flex-1 overflow-y-auto custom-scrollbar">
+        {errorMsg && (
+            <div className="mb-6 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium max-w-3xl mx-auto" role="alert">
+                {errorMsg}
+            </div>
+        )}
         
         {/* VIEW 1: PROFILE */}
         {activeTab === 'profile' && (

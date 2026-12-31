@@ -335,19 +335,46 @@ function PathfinderContent() {
         await upsertChatAndPersist(chatId, messagesWithUser, firstUserText);
 
         try {
-            const historyForAI = messages.map((m) => ({
-                role: m.role,
-                content: m.roadmap
-                    ? `${m.content}\n\n:::ROADMAP\n${JSON.stringify(m.roadmap)}\n:::`
-                    : m.content,
-            }));
+            // Keep full roadmap JSON only on the most recent roadmap turn; summarize older roadmaps to save Free Tier tokens
+            let lastRoadmapIdx = -1;
+            for (let i = messages.length - 1; i >= 0; i--) {
+                if (messages[i]?.roadmap && messages[i].roadmap!.length > 0) {
+                    lastRoadmapIdx = i;
+                    break;
+                }
+            }
 
-            // Using GPT-4o for complex reasoning
+            const systemMsgs = messages.filter((m) => m.role === "system");
+            const recentConversational = messages
+                .map((m, idx) => ({ m, idx }))
+                .filter(({ m }) => m.role !== "system")
+                .slice(-14);
+
+            const historyForAI = [
+                ...systemMsgs,
+                ...recentConversational.map(({ m, idx }) => {
+                    if (!m.roadmap || m.roadmap.length === 0) {
+                        return { role: m.role, content: m.content };
+                    }
+                    if (idx === lastRoadmapIdx) {
+                        return {
+                            role: m.role,
+                            content: `${m.content}\n\n:::ROADMAP\n${JSON.stringify(m.roadmap)}\n:::`,
+                        };
+                    }
+                    const summary = m.roadmap.map((s) => `${s.month}: ${s.title}`).join(" | ");
+                    return {
+                        role: m.role,
+                        content: `${m.content}\n\n[Previous roadmap summary: ${summary}]`,
+                    };
+                }),
+            ];
+
             const response = await ai.chat(
                 [...historyForAI, userMsg],
                 undefined,
                 false,
-                { model: "gpt-4o" }
+                { temperature: 0.35, maxOutputTokens: 2048 }
             );
 
             if (response && response.message) {

@@ -1,6 +1,7 @@
 // app/components/JobRecommendations.tsx
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { usePuterStore } from "~/lib/puter";
+import { safeParseAiJson } from "~/lib/ai-utils";
 import type { PreservedResumeContext } from "~/routes/resume";
 
 interface JobRecommendationsProps {
@@ -10,45 +11,55 @@ interface JobRecommendationsProps {
 interface Job { title: string; company_name: string; location: string; link: string; }
 
 export function JobRecommendations({ feedback, resumeContext }: JobRecommendationsProps) {
-    const { ai } = usePuterStore();
+    const { ai, auth } = usePuterStore();
     const [jobs, setJobs] = useState<Job[]>([]);
     const [status, setStatus] = useState("idle");
     const [mode, setMode] = useState<'job' | 'intern'>('job');
+    // Cache extracted job title per authenticated user + resume context so toggling job/intern never re-calls Gemini
+    const titleCacheRef = useRef<Map<string, string>>(new Map());
 
     const fetchRealJobs = useCallback(async () => {
         if (!feedback) return;
         
         setStatus("loading");
         try {
-            const targetRole = resumeContext?.jobTitle?.trim();
+            const userId = auth.user?.uuid || "anon";
+            const targetRole = resumeContext?.jobTitle?.trim() || "";
             const foundSkills = feedback?.skill_gap?.found_skills?.join(", ") || "";
             const resumeExcerpt = resumeContext?.resumeText?.trim().slice(0, 3500) || "";
+            const cacheKey = `${userId}::${resumeContext?.id || "none"}::${targetRole}::${foundSkills}::${resumeExcerpt.slice(0, 200)}`;
 
-            const keywordPrompt = `You are a job search query extractor.
-            Task: Determine the most relevant STANDARD job role title (max 2-3 words, e.g. "Java Developer", "Frontend Developer", "Data Analyst") using ONLY the candidate's actual resume skills/experience and target role below.
-            Rules:
-            - Do NOT invent skills or senior titles if the resume shows entry-level or student projects.
-            - Output ONLY valid JSON: { "title": "string" }
+            let title = titleCacheRef.current.get(cacheKey);
 
-            Target Role Provided: ${targetRole || "Not specified"}
-            Verified Skills: ${foundSkills || "Not specified"}
-            Resume Text:
-            ${resumeExcerpt || JSON.stringify(feedback).slice(0, 1500)}`;
-            
-            const keywordResponse = await ai.chat(keywordPrompt, undefined, false, { model: 'gpt-4o' });
-            
-            let title = targetRole || "Software Engineer";
+            if (!title) {
+                title = targetRole || "Software Engineer";
+                const keywordPrompt = `You are a job search query extractor.
+                Task: Determine the most relevant STANDARD job role title (max 2-3 words, e.g. "Java Developer", "Frontend Developer", "Data Analyst") using ONLY the candidate's actual resume skills/experience and target role below.
+                Rules:
+                - Do NOT invent skills or senior titles if the resume shows entry-level or student projects.
+                - Output ONLY valid JSON: { "title": "string" }
 
-            if (keywordResponse?.message?.content) {
-                const raw = typeof keywordResponse.message.content === 'string' ? keywordResponse.message.content : JSON.stringify(keywordResponse.message.content);
-                try {
-                    const firstBracket = raw.indexOf('{');
-                    const lastBracket = raw.lastIndexOf('}');
-                    if (firstBracket !== -1 && lastBracket !== -1) {
-                        const parsed = JSON.parse(raw.substring(firstBracket, lastBracket + 1));
-                        if (parsed.title) title = parsed.title;
-                    }
-                } catch (e) { console.warn("AI Parsing failed", e); }
+                Target Role Provided: ${targetRole || "Not specified"}
+                Verified Skills: ${foundSkills || "Not specified"}
+                Resume Text:
+                ${resumeExcerpt || JSON.stringify(feedback).slice(0, 1200)}`;
+                
+                const keywordResponse = await ai.chat(keywordPrompt, undefined, false, {
+                    responseFormat: 'json',
+                    temperature: 0.1,
+                    maxOutputTokens: 120,
+                });
+                
+                const parsed = safeParseAiJson<{ title?: string }>(keywordResponse, (val) => {
+                    if (!val || typeof val !== "object" || Array.isArray(val)) return null;
+                    return val as { title?: string };
+                });
+
+                if (parsed.ok && typeof parsed.data.title === "string" && parsed.data.title.trim()) {
+                    title = parsed.data.title.trim().slice(0, 80);
+                }
+
+                titleCacheRef.current.set(cacheKey, title);
             }
 
             const response = await fetch('/api/jobs', {
@@ -66,7 +77,7 @@ export function JobRecommendations({ feedback, resumeContext }: JobRecommendatio
             console.error("Job error:", error);
             setStatus("error");
         }
-    }, [feedback, resumeContext, ai, mode]);
+    }, [feedback, resumeContext, ai, auth.user?.uuid, mode]);
 
     useEffect(() => { fetchRealJobs(); }, [fetchRealJobs]);
 
